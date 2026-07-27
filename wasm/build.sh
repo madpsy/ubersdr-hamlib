@@ -82,7 +82,7 @@ emcc -I ../../include -I . \
     -o "$DIST/hamlib.js" \
     -sASYNCIFY -sASYNCIFY_STACK_SIZE=131072 -sALLOW_MEMORY_GROWTH=1 \
     -sEXPORTED_RUNTIME_METHODS=cwrap,ccall \
-    -sEXPORTED_FUNCTIONS=_hamlib_open,_hamlib_close,_hamlib_get_freq,_hamlib_set_freq,_hamlib_get_mode,_hamlib_set_mode,_hamlib_get_ptt,_hamlib_set_ptt,_hamlib_list_rigs,_malloc,_free \
+    -sEXPORTED_FUNCTIONS=_hamlib_open,_hamlib_close,_hamlib_get_freq,_hamlib_set_freq,_hamlib_get_mode,_hamlib_set_mode,_hamlib_get_ptt,_hamlib_set_ptt,_hamlib_set_debug_level,_hamlib_list_rigs,_malloc,_free \
     -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createHamlibModule
 
 cp ../hamlib-serial-bridge.js "$DIST/"
