@@ -23,6 +23,30 @@ static RIG *handle_to_rig(int handle)
     return g_rigs[handle - 1];
 }
 
+/* Hamlib defaults rig_debug_level to RIG_DEBUG_TRACE (src/debug.c), which
+ * logs every internal function entry/return, cache hit, and VFO fixup via
+ * fprintf(stderr, ...) - Emscripten routes that straight to console.log, so
+ * a page polling at 10Hz drowns the browser console in thousands of lines.
+ * Quiet it down before any rig is opened; hamlib_set_debug_level() below
+ * lets JS dial it back up for troubleshooting. */
+__attribute__((constructor))
+static void hamlib_wasm_init_debug(void)
+{
+    rig_set_debug(RIG_DEBUG_ERR);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int hamlib_set_debug_level(int level)
+{
+    if (level < RIG_DEBUG_NONE || level > RIG_DEBUG_CACHE)
+    {
+        return -RIG_EINVAL;
+    }
+
+    rig_set_debug((enum rig_debug_level_e) level);
+    return RIG_OK;
+}
+
 EMSCRIPTEN_KEEPALIVE
 int hamlib_open(int model, int baud, int data_bits, int stop_bits,
                 int parity, int handshake)
