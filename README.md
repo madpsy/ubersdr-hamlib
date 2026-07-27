@@ -1,6 +1,8 @@
 Hamlib
 ======
 
+**[Try the WebAssembly build live](https://madpsy.github.io/ubersdr-hamlib/)** - connect a real rig over Web Serial (Chrome/Edge) straight from the browser, no install needed.
+
 (C) Frank Singleton 2000 (vk3fcs@ix.netcom.com)  
 (C) Stephane Fillod 2000-2011  
 (C) The Hamlib Group 2000-2025  
