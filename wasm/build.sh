@@ -87,4 +87,13 @@ emcc -I ../../include -I . \
 
 cp ../hamlib-serial-bridge.js "$DIST/"
 
+# Package dist/ for the release that ka9q_ubersdr's build-js.sh fetches. That
+# script unpacks straight into static/hamlib/, so the files have to sit at the
+# archive root - hence zipping from inside $DIST rather than zipping the
+# directory itself. Delete any previous archive first so a re-run can't wrap
+# the last run's zip up inside the new one.
+rm -f "$DIST/dist.zip"
+(cd "$DIST" && zip -q -r dist.zip . -x dist.zip)
+
 echo "Built $DIST/hamlib.js + hamlib.wasm"
+echo "Packaged $DIST/dist.zip"

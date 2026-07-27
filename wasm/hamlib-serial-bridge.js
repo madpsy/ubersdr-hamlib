@@ -51,45 +51,70 @@ class HamlibSerialBridge
         return fd;
     }
 
+    /* Web Serial signals a recoverable read error (parity, framing, buffer
+     * overrun) by erroring the current stream and replacing port.readable
+     * with a fresh one; it only goes null when the device is really gone.
+     * So re-acquire a reader each time round rather than treating the first
+     * glitch as end-of-life - marking the entry closed makes every later
+     * poll() return -2, which port_wait_for_data() maps to RIG_EIO, and
+     * hamlib then retries the same command forever. */
     async _pump(fd, entry)
     {
-        entry.reader = entry.port.readable.getReader();
+        let consecutiveErrors = 0;
 
-        try
+        while (entry.port.readable && !entry.closed)
         {
-            for (;;)
-            {
-                const { value, done } = await entry.reader.read();
-
-                if (done)
-                {
-                    break;
-                }
-
-                if (value && value.length)
-                {
-                    entry.queue.push(value);
-                    entry.queuedLength += value.length;
-                    entry.waiters.splice(0).forEach((w) => w());
-                }
-            }
-        }
-        catch (e)
-        {
-            /* port unplugged or cancelled - fall through to teardown */
-        }
-        finally
-        {
-            entry.closed = true;
+            entry.reader = entry.port.readable.getReader();
 
             try
             {
-                entry.reader.releaseLock();
-            }
-            catch (e) { /* already released by cancel() in close() */ }
+                for (;;)
+                {
+                    const { value, done } = await entry.reader.read();
 
-            entry.waiters.splice(0).forEach((w) => w());
+                    if (done)
+                    {
+                        break;
+                    }
+
+                    if (value && value.length)
+                    {
+                        consecutiveErrors = 0;
+                        entry.queue.push(value);
+                        entry.queuedLength += value.length;
+                        entry.waiters.splice(0).forEach((w) => w());
+                    }
+                }
+            }
+            catch (e)
+            {
+                consecutiveErrors++;
+                console.warn(`hamlib serial: read error on fd ${fd} `
+                    + `(${consecutiveErrors} in a row), recovering:`, e);
+
+                /* A stream that errors immediately every time would spin this
+                 * loop hot, so give up rather than wedge the tab. */
+                if (consecutiveErrors > 10)
+                {
+                    console.error(`hamlib serial: giving up on fd ${fd} after `
+                        + `${consecutiveErrors} consecutive read errors`);
+                    break;
+                }
+
+                await new Promise((r) => setTimeout(r, 10));
+            }
+            finally
+            {
+                try
+                {
+                    entry.reader.releaseLock();
+                }
+                catch (e2) { /* already released by cancel() in close() */ }
+            }
         }
+
+        entry.closed = true;
+        entry.waiters.splice(0).forEach((w) => w());
     }
 
     /* Synchronous drain used by wasm_serial_read: returns a Uint8Array
@@ -153,22 +178,33 @@ class HamlibSerialBridge
             return Promise.resolve(-2);
         }
 
+        /* POSIX select()/poll() semantics, which the caller in iofunc.c's
+         * port_wait_for_data() expects: a zero (or negative) timeout is a
+         * non-blocking "is anything ready right now?" check, NOT "wait
+         * forever". serial_flush() depends on this - it sets p->timeout = 0
+         * and read_string()s in a loop until it gets a timeout back to drain
+         * stale bytes. Blocking here instead wedges the first flush of
+         * rig_open() (via newcat_get_cmd) with no timer pending to ever wake
+         * it, hanging the whole open. */
+        if (timeoutMs <= 0)
+        {
+            return Promise.resolve(-1);
+        }
+
         return new Promise((resolve) => {
             let settled = false;
-            const timer = timeoutMs > 0 ? setTimeout(() => {
+            const timer = setTimeout(() => {
                 if (settled) { return; }
 
                 settled = true;
                 resolve(-1);
-            }, timeoutMs) : null;
+            }, timeoutMs);
 
             entry.waiters.push(() => {
                 if (settled) { return; }
 
                 settled = true;
-
-                if (timer) { clearTimeout(timer); }
-
+                clearTimeout(timer);
                 resolve(entry.closed && entry.queuedLength === 0 ? -2 : 0);
             });
         });
