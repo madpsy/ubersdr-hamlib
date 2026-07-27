@@ -2,80 +2,227 @@
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hamlib WASM + Web Serial test</title>
 <style>
-  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2em auto; padding: 0 1em; }
-  label { display: block; margin-top: 0.75em; }
-  select, input, button { font-size: 1em; padding: 0.3em; }
-  button { margin-top: 1em; margin-right: 0.5em; cursor: pointer; }
-  #log { white-space: pre-wrap; font-family: monospace; font-size: 0.85em; background: #111; color: #0f0;
-         padding: 1em; height: 260px; overflow-y: auto; margin-top: 1.5em; border-radius: 4px; }
-  .row { display: flex; gap: 0.5em; align-items: center; }
-  .row input { width: 140px; }
-  #status-panel { display: flex; gap: 1.5em; align-items: center; margin-top: 1em;
-                  padding: 0.75em 1em; border-radius: 4px; background: #f0f0f0; }
-  #status-panel .field { display: flex; flex-direction: column; }
-  #status-panel .field span:first-child { font-size: 0.75em; color: #666; }
-  #status-panel .field span:last-child { font-family: monospace; font-size: 1.1em; }
-  #conn-status.state-ready { color: #0a0; }
-  #conn-status.state-connecting { color: #a70; }
-  #conn-status.state-disconnected { color: #888; }
-  #ptt-status { padding: 0.15em 0.6em; border-radius: 3px; font-weight: bold; }
-  #ptt-status.state-tx { background: #c00; color: #fff; }
-  #ptt-status.state-rx { background: #0a0; color: #fff; }
-  #ptt-status.state-unknown { background: #ccc; color: #444; }
-  #tx-on { background: #c00; color: #fff; border: none; border-radius: 3px; }
-  #tx-off { background: #0a0; color: #fff; border: none; border-radius: 3px; }
+  :root {
+    --bg: #f4f5f7;
+    --panel: #ffffff;
+    --border: #e2e4e9;
+    --text: #1c1f26;
+    --text-dim: #6b7280;
+    --accent: #2563eb;
+    --accent-text: #ffffff;
+    --ok: #15803d;
+    --warn: #b45309;
+    --danger: #dc2626;
+    --danger-bg: #fee2e2;
+    --ok-bg: #dcfce7;
+    --neutral-bg: #e5e7eb;
+    --radius: 10px;
+    --shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 1px 3px rgba(16, 24, 40, 0.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115;
+      --panel: #171a21;
+      --border: #2a2e37;
+      --text: #e6e8ec;
+      --text-dim: #9096a2;
+      --accent: #3b82f6;
+      --accent-text: #ffffff;
+      --ok: #4ade80;
+      --warn: #fbbf24;
+      --danger: #f87171;
+      --danger-bg: #3f1d1d;
+      --ok-bg: #123322;
+      --neutral-bg: #262a33;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 12px rgba(0, 0, 0, 0.25);
+    }
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 2.5em 1.25em 4em;
+    line-height: 1.5;
+  }
+
+  header.page-header { margin-bottom: 1.75em; }
+  header.page-header h1 { font-size: 1.5em; margin: 0 0 0.3em; letter-spacing: -0.01em; }
+  header.page-header p { margin: 0; color: var(--text-dim); font-size: 0.95em; max-width: 56ch; }
+  .badges { margin-top: 0.9em; display: flex; gap: 0.4em; flex-wrap: wrap; }
+  .badge {
+    display: inline-block; font-size: 0.75em; font-weight: 600; letter-spacing: 0.02em;
+    padding: 0.25em 0.6em; border-radius: 999px; background: var(--neutral-bg); color: var(--text-dim);
+  }
+
+  #unsupported {
+    background: var(--danger-bg); color: var(--danger); border-radius: var(--radius);
+    padding: 1em 1.2em; margin-bottom: 1.5em; font-size: 0.95em;
+  }
+  #unsupported strong { display: block; margin-bottom: 0.2em; }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+    box-shadow: var(--shadow); padding: 1.4em 1.5em; margin-bottom: 1.25em;
+  }
+  .card h2 {
+    font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim);
+    margin: 0 0 1em;
+  }
+
+  label.field-label { display: flex; flex-direction: column; gap: 0.35em; font-size: 0.85em; color: var(--text-dim); flex: 1; }
+  label.field-label span { font-weight: 500; }
+
+  select, input, button {
+    font-size: 0.95em; font-family: inherit; padding: 0.5em 0.65em;
+    border-radius: 6px; border: 1px solid var(--border); background: var(--panel); color: var(--text);
+  }
+  select:focus, input:focus, button:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  .row { display: flex; gap: 0.9em; flex-wrap: wrap; margin-bottom: 1em; }
+  .row:last-child { margin-bottom: 0; }
+  .row > label.field-label { min-width: 100px; }
+  .row input[type="number"] { width: 100%; }
+
+  #rig-select { width: 100%; }
+
+  button {
+    cursor: pointer; font-weight: 600; transition: opacity 0.15s, transform 0.05s;
+    background: var(--neutral-bg); color: var(--text);
+  }
+  button:hover:not(:disabled) { opacity: 0.85; }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button.danger  { background: var(--danger); color: #fff; border-color: var(--danger); }
+  button#tx-on   { background: var(--danger); color: #fff; border-color: var(--danger); }
+  button#tx-off  { background: var(--ok); color: #fff; border-color: var(--ok); }
+
+  .button-row { display: flex; gap: 0.6em; flex-wrap: wrap; margin-bottom: 1em; }
+  .button-row:last-child { margin-bottom: 0; }
+
+  #status-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 1em;
+    margin-bottom: 1.1em;
+  }
+  .stat { display: flex; flex-direction: column; gap: 0.3em; }
+  .stat .stat-label { font-size: 0.72em; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); }
+  .stat .stat-value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 1.05em; font-weight: 600; }
+
+  #conn-status.state-ready { color: var(--ok); }
+  #conn-status.state-connecting { color: var(--warn); }
+  #conn-status.state-disconnected { color: var(--text-dim); }
+
+  #ptt-status {
+    display: inline-block; width: fit-content; padding: 0.1em 0.65em; border-radius: 5px;
+  }
+  #ptt-status.state-tx { background: var(--danger-bg); color: var(--danger); }
+  #ptt-status.state-rx { background: var(--ok-bg); color: var(--ok); }
+  #ptt-status.state-unknown { background: var(--neutral-bg); color: var(--text-dim); }
+
+  .toggle-row { display: flex; align-items: center; gap: 0.5em; font-size: 0.9em; color: var(--text-dim); }
+  .toggle-row input { margin: 0; }
+
+  #log {
+    white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.8em; background: #0b0d11; color: #9fe870; border: 1px solid var(--border);
+    padding: 1em; height: 240px; overflow-y: auto; border-radius: var(--radius);
+  }
+  .card h2.log-heading { color: var(--text-dim); }
 </style>
 </head>
 <body>
-<h1>Hamlib WASM + Web Serial test</h1>
-<p>Standalone proof harness for the wasm/ build - not part of the ubersdr extension.
-Requires Chrome or Edge (Web Serial API) and a real rig connected over USB-serial/CI-V/CAT.</p>
+<header class="page-header">
+  <h1>Hamlib WASM + Web Serial test</h1>
+  <p>Standalone proof harness for the <code>wasm/</code> build - not part of the ubersdr extension.
+  Requires Chrome or Edge (Web Serial API) and a real rig connected over USB-serial/CI-V/CAT.</p>
+  <div class="badges">
+    <span class="badge">WebAssembly</span>
+    <span class="badge">Web Serial API</span>
+    <span class="badge">273 rigs</span>
+  </div>
+</header>
 
-<div id="unsupported" style="display:none; color:#c00;">
-  <strong>Web Serial API not available.</strong> Use Chrome or Edge, and serve this page over
-  HTTPS or from localhost.
+<div id="unsupported" style="display:none;">
+  <strong>Web Serial API not available.</strong>
+  Use Chrome or Edge, and serve this page over HTTPS or from localhost.
 </div>
 
 <div id="ui">
-  <label>Rig
-    <select id="rig-select"></select>
-  </label>
-
-  <div class="row">
-    <label>Baud <input id="baud" type="number"></label>
-    <label>Data bits <input id="data-bits" type="number" value="8"></label>
-    <label>Stop bits <input id="stop-bits" type="number" value="1"></label>
+  <div class="card">
+    <h2>Connect</h2>
+    <div class="row">
+      <label class="field-label" style="flex: 2;"><span>Rig</span>
+        <select id="rig-select"></select>
+      </label>
+    </div>
+    <div class="row">
+      <label class="field-label"><span>Baud</span><input id="baud" type="number"></label>
+      <label class="field-label"><span>Data bits</span><input id="data-bits" type="number" value="8"></label>
+      <label class="field-label"><span>Stop bits</span><input id="stop-bits" type="number" value="1"></label>
+    </div>
+    <div class="button-row">
+      <button id="connect" class="primary">Connect</button>
+      <button id="disconnect" disabled>Disconnect</button>
+    </div>
   </div>
 
-  <button id="connect">Connect</button>
-  <button id="disconnect" disabled>Disconnect</button>
-
-  <div id="status-panel">
-    <div class="field"><span>Status</span><span id="conn-status" class="state-disconnected">Not connected</span></div>
-    <div class="field"><span>Frequency</span><span id="freq-status">--</span></div>
-    <div class="field"><span>Mode</span><span id="mode-status">--</span></div>
-    <div class="field"><span>TX/RX</span><span id="ptt-status" class="state-unknown">?</span></div>
-    <label style="margin:0;"><input id="auto-poll" type="checkbox" checked> Auto-poll (1s)</label>
+  <div class="card">
+    <h2>Status</h2>
+    <div id="status-grid">
+      <div class="stat"><span class="stat-label">Status</span><span id="conn-status" class="stat-value state-disconnected">Not connected</span></div>
+      <div class="stat"><span class="stat-label">Frequency</span><span id="freq-status" class="stat-value">--</span></div>
+      <div class="stat"><span class="stat-label">Mode</span><span id="mode-status" class="stat-value">--</span></div>
+      <div class="stat"><span class="stat-label">TX/RX</span><span id="ptt-status" class="stat-value state-unknown">?</span></div>
+    </div>
+    <label class="toggle-row"><input id="auto-poll" type="checkbox" checked> Auto-poll every 1s</label>
   </div>
 
-  <div>
-    <button id="get-freq" disabled>Get Freq</button>
-    <button id="get-mode" disabled>Get Mode</button>
-    <button id="get-ptt" disabled>Get PTT</button>
-    <button id="tx-on" disabled>TX On</button>
-    <button id="tx-off" disabled>TX Off</button>
-  </div>
-  <div class="row">
-    <input id="set-freq-value" type="number" placeholder="Hz, e.g. 14074000">
-    <button id="set-freq" disabled>Set Freq</button>
-    <input id="set-mode-value" type="text" placeholder="USB, LSB, CW, ...">
-    <button id="set-mode" disabled>Set Mode</button>
+  <div class="card">
+    <h2>Controls</h2>
+    <div class="button-row">
+      <button id="get-freq" disabled>Get Freq</button>
+      <button id="get-mode" disabled>Get Mode</button>
+      <button id="get-ptt" disabled>Get PTT</button>
+      <button id="tx-on" disabled>TX On</button>
+      <button id="tx-off" disabled>TX Off</button>
+    </div>
+    <div class="row">
+      <input id="set-freq-value" type="number" step="0.001" placeholder="kHz, e.g. 14074.000" style="flex:1;">
+      <button id="set-freq" disabled>Set Freq</button>
+    </div>
+    <div class="row">
+      <select id="set-mode-value" style="flex:1;">
+        <option value="USB">USB</option>
+        <option value="LSB">LSB</option>
+        <option value="CW">CW</option>
+        <option value="CWR">CWR</option>
+        <option value="AM">AM</option>
+        <option value="FM">FM</option>
+        <option value="WFM">WFM</option>
+        <option value="RTTY">RTTY</option>
+        <option value="RTTYR">RTTYR</option>
+        <option value="PKTUSB">PKTUSB</option>
+        <option value="PKTLSB">PKTLSB</option>
+        <option value="PKTFM">PKTFM</option>
+      </select>
+      <button id="set-mode" disabled>Set Mode</button>
+    </div>
   </div>
 </div>
 
-<div id="log"></div>
+<div class="card">
+  <h2 class="log-heading">Console</h2>
+  <div id="log"></div>
+</div>
 
 <script src="../dist/hamlib-serial-bridge.js"></script>
 <script type="module">
@@ -180,17 +327,17 @@ const modeStatusEl = document.getElementById('mode-status');
 const pttStatusEl = document.getElementById('ptt-status');
 
 function setConnStatus(state, text) {
-    connStatusEl.className = `state-${state}`;
+    connStatusEl.className = `stat-value state-${state}`;
     connStatusEl.textContent = text;
 }
 
 function setPttStatus(isTx) {
     if (isTx === null) {
-        pttStatusEl.className = 'state-unknown';
+        pttStatusEl.className = 'stat-value state-unknown';
         pttStatusEl.textContent = '?';
         return;
     }
-    pttStatusEl.className = isTx ? 'state-tx' : 'state-rx';
+    pttStatusEl.className = `stat-value ${isTx ? 'state-tx' : 'state-rx'}`;
     pttStatusEl.textContent = isTx ? 'TX' : 'RX';
 }
 
@@ -246,8 +393,9 @@ document.getElementById('get-freq').addEventListener('click', async () => {
     if (freq >= 0) freqStatusEl.textContent = freq;
 });
 document.getElementById('set-freq').addEventListener('click', async () => {
-    const hz = Number(document.getElementById('set-freq-value').value);
-    log('set_freq ->', await hamlibSetFreq(handle, hz));
+    const khz = Number(document.getElementById('set-freq-value').value);
+    const hz = Math.round(khz * 1000);
+    log(`set_freq (${khz} kHz = ${hz} Hz) ->`, await hamlibSetFreq(handle, hz));
 });
 document.getElementById('get-mode').addEventListener('click', async () => {
     const mode = await hamlibGetMode(handle);
