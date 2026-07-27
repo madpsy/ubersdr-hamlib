@@ -268,3 +268,7 @@ if (typeof module !== 'undefined' && module.exports)
 {
     module.exports = { HamlibSerialBridge };
 }
+else if (typeof window !== 'undefined')
+{
+    window.HamlibSerialBridge = HamlibSerialBridge;
+}
