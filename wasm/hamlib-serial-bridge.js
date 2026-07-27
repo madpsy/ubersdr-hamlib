@@ -61,10 +61,20 @@ class HamlibSerialBridge
     async _pump(fd, entry)
     {
         let consecutiveErrors = 0;
+        let reason = 'close() was called';
 
-        while (entry.port.readable && !entry.closed)
+        while (!entry.closed)
         {
+            /* Goes null only when the device is really gone; a recoverable
+             * error instead swaps in a fresh stream, which the loop picks up. */
+            if (!entry.port.readable)
+            {
+                reason = 'port.readable became null (device disconnected?)';
+                break;
+            }
+
             entry.reader = entry.port.readable.getReader();
+            let endedNormally = false;
 
             try
             {
@@ -74,6 +84,7 @@ class HamlibSerialBridge
 
                     if (done)
                     {
+                        endedNormally = true;
                         break;
                     }
 
@@ -96,8 +107,7 @@ class HamlibSerialBridge
                  * loop hot, so give up rather than wedge the tab. */
                 if (consecutiveErrors > 10)
                 {
-                    console.error(`hamlib serial: giving up on fd ${fd} after `
-                        + `${consecutiveErrors} consecutive read errors`);
+                    reason = `${consecutiveErrors} consecutive read errors`;
                     break;
                 }
 
@@ -111,6 +121,21 @@ class HamlibSerialBridge
                 }
                 catch (e2) { /* already released by cancel() in close() */ }
             }
+
+            /* done:true with no close() of ours means the stream closed under
+             * us. Re-reading it would return done forever and spin this loop
+             * hot, so stop - but say so, because from here every poll() returns
+             * -2 and hamlib turns that into an endless RIG_EIO retry storm. */
+            if (endedNormally && !entry.closed)
+            {
+                reason = 'stream ended (done) without close() being called';
+                break;
+            }
+        }
+
+        if (!entry.closed)
+        {
+            console.warn(`hamlib serial: fd ${fd} read pump stopped - ${reason}`);
         }
 
         entry.closed = true;
