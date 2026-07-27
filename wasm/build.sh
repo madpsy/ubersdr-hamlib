@@ -97,3 +97,38 @@ rm -f "$DIST/dist.zip"
 
 echo "Built $DIST/hamlib.js + hamlib.wasm"
 echo "Packaged $DIST/dist.zip"
+
+# Publish the test harnesses + built module under docs/ so GitHub Pages (repo
+# settings: Pages -> Deploy from branch -> /docs) can serve them straight from
+# this repo, no separate hosting needed. Mirrors wasm/{dist,test}'s layout
+# exactly so the test pages' existing relative paths (../dist/hamlib.js,
+# ../hamlib-serial-bridge.js) work unmodified.
+DOCS="$ROOT/docs"
+mkdir -p "$DOCS/dist" "$DOCS/test"
+cp "$DIST/hamlib.js" "$DIST/hamlib.wasm" "$DIST/hamlib-serial-bridge.js" "$DOCS/dist/"
+cp "$ROOT/wasm/hamlib-serial-bridge.js" "$DOCS/hamlib-serial-bridge.js"
+cp "$ROOT/wasm/test/"*.html "$DOCS/test/"
+
+cat > "$DOCS/index.html" <<'EOF'
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Hamlib WASM test pages</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 3em auto; padding: 0 1em; }
+  li { margin: 0.5em 0; }
+</style>
+</head>
+<body>
+<h1>Hamlib WASM test pages</h1>
+<ul>
+  <li><a href="test/index.html">Hamlib WASM + Web Serial test</a> - full rig connect/freq/mode/PTT harness</li>
+  <li><a href="test/soak.html">Soak test</a> - long-running polling stress test</li>
+  <li><a href="test/webserial-minimal.html">Minimal Web Serial probe</a> - raw Web Serial API, no hamlib/wasm</li>
+</ul>
+</body>
+</html>
+EOF
+
+echo "Published test pages + hamlib.js/hamlib.wasm to $DOCS"

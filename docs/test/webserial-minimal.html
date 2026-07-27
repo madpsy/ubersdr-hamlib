@@ -1,0 +1,169 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Minimal Web Serial probe (no hamlib, no wasm)</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2em auto; padding: 0 1em; }
+  label { display: inline-block; margin: 0.25em 0.75em 0.25em 0; }
+  select, input, button { font-size: 1em; padding: 0.3em; }
+  button { margin-top: 1em; margin-right: 0.5em; cursor: pointer; }
+  #log { white-space: pre-wrap; font-family: monospace; font-size: 0.8em; background: #111; color: #0f0;
+         padding: 1em; height: 420px; overflow-y: auto; margin-top: 1em; border-radius: 4px; }
+  #log .err { color: #f66; }
+  #log .rx { color: #6cf; }
+  @media (prefers-color-scheme: dark) { body { background: #1b1b1b; color: #ddd; } }
+</style>
+</head>
+<body>
+<h1>Minimal Web Serial probe</h1>
+<p>Deliberately contains <strong>no hamlib, no wasm and no HamlibSerialBridge</strong> - just
+<code>requestPort()</code> / <code>open()</code> / <code>getReader()</code> / <code>write()</code>.
+If this also reports "The device has been lost", the fault is in Chrome's Web Serial talking to
+this adapter and nothing to do with our wasm layer. If it stays alive, the fault is ours.</p>
+
+<p>It sends the Yaesu CAT frequency query <code>FA;</code> once a second and prints whatever
+comes back, for 60 seconds.</p>
+
+<label>Baud <input id="baud" type="number" value="38400" style="width:8em"></label>
+<label>Data bits <input id="data-bits" type="number" value="8" style="width:4em"></label>
+<label>Stop bits <input id="stop-bits" type="number" value="2" style="width:4em"></label>
+<label>Parity
+  <select id="parity"><option>none</option><option>even</option><option>odd</option></select>
+</label>
+<label>Flow control
+  <select id="flow"><option>none</option><option>hardware</option></select>
+</label>
+<label>Poll (ms) <input id="interval" type="number" value="1000" style="width:6em"></label>
+<label><input id="assert-signals" type="checkbox"> assert DTR+RTS after open</label>
+
+<button id="go">Open port &amp; probe</button>
+<button id="stop" disabled>Stop</button>
+
+<div id="log"></div>
+
+<script>
+const logEl = document.getElementById('log');
+const t0 = performance.now();
+
+function log(msg, cls) {
+    const el = document.createElement('span');
+    el.textContent = `[${((performance.now() - t0) / 1000).toFixed(2)}s] ${msg}\n`;
+    if (cls) { el.className = cls; }
+    logEl.appendChild(el);
+    logEl.scrollTop = logEl.scrollHeight;
+}
+
+if (!navigator.serial) {
+    log('Web Serial API not available - use Chrome/Edge over localhost or HTTPS.', 'err');
+}
+
+let port = null;
+let keepGoing = false;
+let timer = null;
+
+document.getElementById('stop').addEventListener('click', () => { keepGoing = false; });
+
+document.getElementById('go').addEventListener('click', async () => {
+    document.getElementById('go').disabled = true;
+    document.getElementById('stop').disabled = false;
+    keepGoing = true;
+
+    try {
+        port = await navigator.serial.requestPort();
+    } catch (e) {
+        log(`requestPort() failed/cancelled: ${e}`, 'err');
+        document.getElementById('go').disabled = false;
+        return;
+    }
+
+    const info = port.getInfo();
+    log(`port selected: ${JSON.stringify(info)}`);
+
+    const opts = {
+        baudRate: Number(document.getElementById('baud').value),
+        dataBits: Number(document.getElementById('data-bits').value),
+        stopBits: Number(document.getElementById('stop-bits').value),
+        parity: document.getElementById('parity').value,
+        flowControl: document.getElementById('flow').value,
+    };
+    log(`open(${JSON.stringify(opts)}) ...`);
+
+    try {
+        await port.open(opts);
+    } catch (e) {
+        log(`open() threw: ${e}`, 'err');
+        document.getElementById('go').disabled = false;
+        return;
+    }
+    log('open() OK');
+
+    if (document.getElementById('assert-signals').checked) {
+        try {
+            await port.setSignals({ dataTerminalReady: true, requestToSend: true });
+            log('setSignals({dtr:true, rts:true}) OK');
+        } catch (e) {
+            log(`setSignals threw: ${e}`, 'err');
+        }
+    }
+
+    try {
+        log(`getSignals() = ${JSON.stringify(await port.getSignals())}`);
+    } catch (e) {
+        log(`getSignals threw: ${e}`, 'err');
+    }
+
+    /* Reader loop, kept deliberately close to Chrome's documented pattern. */
+    (async () => {
+        while (port.readable && keepGoing) {
+            const reader = port.readable.getReader();
+            try {
+                for (;;) {
+                    const { value, done } = await reader.read();
+                    if (done) { log('reader reported done', 'err'); break; }
+                    if (value && value.length) {
+                        const txt = new TextDecoder().decode(value);
+                        log(`RX ${value.length}: ${JSON.stringify(txt)}`, 'rx');
+                    }
+                }
+            } catch (e) {
+                log(`reader.read() threw: ${e.name}: ${e.message}`, 'err');
+            } finally {
+                try { reader.releaseLock(); } catch (e) { /* ignore */ }
+            }
+            if (!keepGoing) { break; }
+            log(`port.readable is now ${port.readable ? 'a fresh stream' : 'NULL (device gone)'}`, 'err');
+            if (!port.readable) { break; }
+        }
+        log('reader loop exited');
+    })();
+
+    /* Writer: FA; once a second. */
+    const writer = port.writable.getWriter();
+    const payload = new TextEncoder().encode('FA;');
+    let n = 0;
+
+    timer = setInterval(async () => {
+        if (!keepGoing || n++ > 60) {
+            clearInterval(timer);
+            keepGoing = false;
+            log('done - closing');
+            try { writer.releaseLock(); } catch (e) { /* ignore */ }
+            try { await port.close(); log('port.close() OK'); } catch (e) { log(`close threw: ${e}`, 'err'); }
+            document.getElementById('go').disabled = false;
+            document.getElementById('stop').disabled = true;
+            return;
+        }
+
+        try {
+            await writer.write(payload);
+            log(`TX "FA;" (#${n})`);
+        } catch (e) {
+            log(`writer.write() threw: ${e.name}: ${e.message}`, 'err');
+            keepGoing = false;
+        }
+    }, Number(document.getElementById('interval').value));
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,308 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Hamlib WASM soak test</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2em auto; padding: 0 1em; }
+  label { display: inline-block; margin: 0.25em 0.75em 0.25em 0; }
+  select, input, button { font-size: 1em; padding: 0.3em; }
+  button { margin-top: 1em; margin-right: 0.5em; cursor: pointer; }
+  #log { white-space: pre-wrap; font-family: monospace; font-size: 0.8em; background: #111; color: #0f0;
+         padding: 1em; height: 340px; overflow-y: auto; margin-top: 1em; border-radius: 4px; }
+  #log .err { color: #f66; }
+  #log .warn { color: #fd0; }
+  #stats { display: flex; gap: 1.5em; flex-wrap: wrap; margin-top: 1em; font-family: monospace; }
+  #stats div { background: #eee; padding: 0.5em 0.9em; border-radius: 4px; }
+  fieldset { margin-top: 1em; border: 1px solid #ccc; border-radius: 4px; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #1b1b1b; color: #ddd; }
+    #stats div { background: #2a2a2a; }
+    fieldset { border-color: #444; }
+  }
+</style>
+</head>
+<body>
+<h1>Hamlib WASM soak test</h1>
+<p>Reproduces the ka9q_ubersdr radio-sync extension's polling loop (freq + mode + PTT
+on a timer, all funnelled through one serialization queue) so bridge bugs can be
+chased here instead of in ubersdr.</p>
+
+<p><strong>The Web Serial bridge is loaded from <code>../hamlib-serial-bridge.js</code> - the
+source file, not <code>dist/</code>.</strong> Edit it and just reload this page; no rebuild needed.
+Only <code>hamlib.js</code>/<code>hamlib.wasm</code> come from <code>dist/</code>, so you need one
+<code>build.sh</code> run before this works.</p>
+
+<div id="unsupported" style="display:none; color:#c00;">
+  <strong>Web Serial API not available.</strong> Use Chrome or Edge, and serve over
+  HTTPS or from localhost (<code>cd wasm &amp;&amp; python3 -m http.server 8000</code>,
+  then open <code>http://localhost:8000/test/soak.html</code>).
+</div>
+
+<div id="ui">
+  <label>Rig <select id="rig-select"></select></label>
+  <label>Baud <input id="baud" type="number" style="width:8em"></label>
+  <label>Data bits <input id="data-bits" type="number" value="8" style="width:4em"></label>
+  <label>Stop bits <input id="stop-bits" type="number" value="2" style="width:4em"></label>
+  <label>Flow control
+    <select id="handshake">
+      <option value="">from rig caps</option>
+      <option value="0">none (-crtscts)</option>
+      <option value="2">hardware (CTS/RTS)</option>
+    </select>
+  </label>
+
+  <fieldset>
+    <legend>Poll loop</legend>
+    <label>Interval (ms) <input id="interval" type="number" value="100" style="width:6em"></label>
+    <label><input id="poll-freq" type="checkbox" checked> freq</label>
+    <label><input id="poll-mode" type="checkbox" checked> mode</label>
+    <label><input id="poll-ptt" type="checkbox" checked> PTT</label>
+    <label>Stop after N consecutive failures <input id="max-fail" type="number" value="20" style="width:5em"></label>
+    <br>
+    <label><input id="show-trace" type="checkbox"> show hamlib's TRACE output (very noisy)</label>
+  </fieldset>
+
+  <button id="connect">Connect &amp; start soak</button>
+  <button id="stop" disabled>Stop</button>
+</div>
+
+<div id="stats">
+  <div>cycles: <span id="s-cycles">0</span></div>
+  <div>ok: <span id="s-ok">0</span></div>
+  <div>failed: <span id="s-fail">0</span></div>
+  <div>consecutive: <span id="s-consec">0</span></div>
+  <div>elapsed: <span id="s-elapsed">0.0</span>s</div>
+</div>
+
+<div id="log"></div>
+
+<script src="../hamlib-serial-bridge.js"></script>
+<script type="module">
+import createHamlibModule from '../dist/hamlib.js';
+
+const logEl = document.getElementById('log');
+
+function log(msg, cls) {
+    const line = document.createElement('span');
+    line.textContent = `[${(performance.now() / 1000).toFixed(2)}s] ${msg}\n`;
+    if (cls) { line.className = cls; }
+    logEl.appendChild(line);
+    logEl.scrollTop = logEl.scrollHeight;
+
+    while (logEl.childNodes.length > 2000) { logEl.removeChild(logEl.firstChild); }
+}
+
+/* The bridge reports trouble via console.warn/error. Mirror those into the
+ * on-page log so the interesting diagnostics aren't buried in devtools under
+ * hamlib's TRACE spam. */
+for (const level of ['warn', 'error']) {
+    const original = console[level].bind(console);
+    console[level] = (...args) => {
+        const text = args.map((a) => (a instanceof Error ? `${a.name}: ${a.message}` : String(a))).join(' ');
+        if (text.includes('hamlib serial:')) { log(text, level === 'error' ? 'err' : 'warn'); }
+        original(...args);
+    };
+}
+
+if (!navigator.serial) {
+    document.getElementById('unsupported').style.display = 'block';
+    document.getElementById('ui').style.display = 'none';
+}
+
+log('Loading hamlib.wasm ...');
+const bridge = new HamlibSerialBridge();
+
+/* hamlib logs at TRACE to stderr, which Emscripten routes to console.error -
+ * that's what turns a few seconds of failure into >10k console lines. Swallow
+ * it unless explicitly asked for. */
+const Module = await createHamlibModule({
+    hamlibSerial: bridge,
+    printErr: (text) => {
+        if (document.getElementById('show-trace').checked) { log(text); }
+    },
+});
+log('Loaded.');
+
+const listRigs = Module.cwrap('hamlib_list_rigs', 'string', []);
+const rigs = JSON.parse(listRigs());
+rigs.sort((a, b) => (a.mfg + a.name).localeCompare(b.mfg + b.name));
+log(`${rigs.length} serial-capable rigs available.`);
+
+const select = document.getElementById('rig-select');
+for (const rig of rigs) {
+    const opt = document.createElement('option');
+    opt.value = rig.model;
+    opt.textContent = `${rig.mfg} ${rig.name}`;
+    opt.dataset.baud = rig.baudMax;
+    opt.dataset.dataBits = rig.dataBits;
+    opt.dataset.stopBits = rig.stopBits;
+    opt.dataset.parity = rig.parity;
+    opt.dataset.handshake = rig.handshake;
+    select.appendChild(opt);
+}
+
+function fillPortFields() {
+    const opt = select.selectedOptions[0];
+    if (!opt) { return; }
+
+    document.getElementById('baud').value = opt.dataset.baud;
+    document.getElementById('data-bits').value = opt.dataset.dataBits;
+    document.getElementById('stop-bits').value = opt.dataset.stopBits;
+}
+select.addEventListener('change', fillPortFields);
+
+/* Default to the rig this bug was found on, if present. */
+const ftdx = rigs.find((r) => r.model === 1040);
+if (ftdx) { select.value = String(ftdx.model); }
+fillPortFields();
+
+/* Same one-call-at-a-time queue the extension uses: plain -sASYNCIFY allows
+ * only a single in-flight async call into the module. */
+let queue = Promise.resolve();
+const serialize = (fn) => (...args) => {
+    const result = queue.then(() => fn(...args));
+    queue = result.then(() => {}, () => {});
+    return result;
+};
+
+const hamlibOpen = serialize(Module.cwrap('hamlib_open', 'number',
+    ['number', 'number', 'number', 'number', 'number', 'number'], { async: true }));
+const hamlibClose = serialize(Module.cwrap('hamlib_close', 'number', ['number'], { async: true }));
+const hamlibGetFreq = serialize(Module.cwrap('hamlib_get_freq', 'number', ['number'], { async: true }));
+const hamlibGetMode = serialize(Module.cwrap('hamlib_get_mode', 'string', ['number'], { async: true }));
+const hamlibGetPtt = serialize(Module.cwrap('hamlib_get_ptt', 'number', ['number'], { async: true }));
+
+let handle = 0;
+let timer = null;
+let busy = false;
+let startedAt = 0;
+const stats = { cycles: 0, ok: 0, fail: 0, consec: 0 };
+
+function renderStats() {
+    document.getElementById('s-cycles').textContent = stats.cycles;
+    document.getElementById('s-ok').textContent = stats.ok;
+    document.getElementById('s-fail').textContent = stats.fail;
+    document.getElementById('s-consec').textContent = stats.consec;
+    document.getElementById('s-elapsed').textContent =
+        ((performance.now() - startedAt) / 1000).toFixed(1);
+}
+
+async function stop(why) {
+    if (timer) { clearInterval(timer); timer = null; }
+
+    if (handle) {
+        log(`Stopping (${why}) - closing rig ...`);
+        try { await hamlibClose(handle); } catch (e) { log(`close threw: ${e}`, 'err'); }
+        handle = 0;
+    }
+
+    document.getElementById('connect').disabled = false;
+    document.getElementById('stop').disabled = true;
+    renderStats();
+    log(`Stopped. cycles=${stats.cycles} ok=${stats.ok} failed=${stats.fail}`);
+}
+
+document.getElementById('stop').addEventListener('click', () => stop('user request'));
+
+document.getElementById('connect').addEventListener('click', async () => {
+    const opt = select.selectedOptions[0];
+    const model = Number(select.value);
+    const baud = Number(document.getElementById('baud').value);
+    const dataBits = Number(document.getElementById('data-bits').value);
+    const stopBits = Number(document.getElementById('stop-bits').value);
+
+    /* The bridge turns handshake==2 into port.open({flowControl:'hardware'}).
+     * The FTDX-101D's caps say hardware, but rigctl and the node harness both
+     * talk to it happily with flow control off - so this override exists to
+     * A/B exactly that. */
+    const hsOverride = document.getElementById('handshake').value;
+    const handshake = hsOverride === '' ? Number(opt.dataset.handshake) : Number(hsOverride);
+
+    document.getElementById('connect').disabled = true;
+    log(`Opening ${opt.textContent} at ${baud} baud ${dataBits}/${stopBits}, `
+        + `handshake=${handshake} (${handshake === 2 ? 'hardware' : 'none'}) ...`);
+
+    try {
+        handle = await hamlibOpen(model, baud, dataBits, stopBits,
+            Number(opt.dataset.parity), handshake);
+    } catch (e) {
+        log(`hamlib_open threw: ${e.message || e}`, 'err');
+        document.getElementById('connect').disabled = false;
+        return;
+    }
+
+    if (handle <= 0) {
+        log(`hamlib_open failed (returned ${handle})`, 'err');
+        document.getElementById('connect').disabled = false;
+        return;
+    }
+
+    log(`Opened, handle = ${handle}. Starting soak.`);
+    document.getElementById('stop').disabled = false;
+
+    stats.cycles = stats.ok = stats.fail = stats.consec = 0;
+    startedAt = performance.now();
+    const maxFail = Number(document.getElementById('max-fail').value);
+    const interval = Number(document.getElementById('interval').value);
+
+    timer = setInterval(async () => {
+        if (!handle || busy) { return; }
+
+        busy = true;
+        let anyOk = false;
+        const parts = [];
+
+        try {
+            if (document.getElementById('poll-freq').checked) {
+                const f = await hamlibGetFreq(handle);
+                if (f >= 0) { anyOk = true; }
+                parts.push(`freq=${f}`);
+            }
+
+            if (document.getElementById('poll-mode').checked) {
+                const m = await hamlibGetMode(handle);
+                if (m) { anyOk = true; }
+                parts.push(`mode=${m || '<empty>'}`);
+            }
+
+            if (document.getElementById('poll-ptt').checked) {
+                const p = await hamlibGetPtt(handle);
+                if (p >= 0) { anyOk = true; }
+                parts.push(`ptt=${p}`);
+            }
+        } catch (e) {
+            parts.push(`threw: ${e.message || e}`);
+        } finally {
+            busy = false;
+        }
+
+        stats.cycles++;
+
+        if (anyOk) {
+            stats.ok++;
+            stats.consec = 0;
+        } else {
+            stats.fail++;
+            stats.consec++;
+            /* Only log failures, and only the first few of a run, so a broken
+             * link doesn't flood the page the way it floods devtools. */
+            if (stats.consec <= 3) { log(`cycle ${stats.cycles} FAILED: ${parts.join(' ')}`, 'err'); }
+        }
+
+        /* First cycle and every 50th on the happy path, just to show progress. */
+        if (anyOk && (stats.cycles === 1 || stats.cycles % 50 === 0)) {
+            log(`cycle ${stats.cycles}: ${parts.join(' ')}`);
+        }
+
+        renderStats();
+
+        if (stats.consec >= maxFail) {
+            log(`${stats.consec} consecutive failed cycles - giving up`, 'err');
+            stop('too many consecutive failures');
+        }
+    }, interval);
+});
+</script>
+</body>
+</html>

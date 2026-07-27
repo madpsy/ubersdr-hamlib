@@ -1,0 +1,297 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Hamlib WASM + Web Serial test</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2em auto; padding: 0 1em; }
+  label { display: block; margin-top: 0.75em; }
+  select, input, button { font-size: 1em; padding: 0.3em; }
+  button { margin-top: 1em; margin-right: 0.5em; cursor: pointer; }
+  #log { white-space: pre-wrap; font-family: monospace; font-size: 0.85em; background: #111; color: #0f0;
+         padding: 1em; height: 260px; overflow-y: auto; margin-top: 1.5em; border-radius: 4px; }
+  .row { display: flex; gap: 0.5em; align-items: center; }
+  .row input { width: 140px; }
+  #status-panel { display: flex; gap: 1.5em; align-items: center; margin-top: 1em;
+                  padding: 0.75em 1em; border-radius: 4px; background: #f0f0f0; }
+  #status-panel .field { display: flex; flex-direction: column; }
+  #status-panel .field span:first-child { font-size: 0.75em; color: #666; }
+  #status-panel .field span:last-child { font-family: monospace; font-size: 1.1em; }
+  #conn-status.state-ready { color: #0a0; }
+  #conn-status.state-connecting { color: #a70; }
+  #conn-status.state-disconnected { color: #888; }
+  #ptt-status { padding: 0.15em 0.6em; border-radius: 3px; font-weight: bold; }
+  #ptt-status.state-tx { background: #c00; color: #fff; }
+  #ptt-status.state-rx { background: #0a0; color: #fff; }
+  #ptt-status.state-unknown { background: #ccc; color: #444; }
+  #tx-on { background: #c00; color: #fff; border: none; border-radius: 3px; }
+  #tx-off { background: #0a0; color: #fff; border: none; border-radius: 3px; }
+</style>
+</head>
+<body>
+<h1>Hamlib WASM + Web Serial test</h1>
+<p>Standalone proof harness for the wasm/ build - not part of the ubersdr extension.
+Requires Chrome or Edge (Web Serial API) and a real rig connected over USB-serial/CI-V/CAT.</p>
+
+<div id="unsupported" style="display:none; color:#c00;">
+  <strong>Web Serial API not available.</strong> Use Chrome or Edge, and serve this page over
+  HTTPS or from localhost.
+</div>
+
+<div id="ui">
+  <label>Rig
+    <select id="rig-select"></select>
+  </label>
+
+  <div class="row">
+    <label>Baud <input id="baud" type="number"></label>
+    <label>Data bits <input id="data-bits" type="number" value="8"></label>
+    <label>Stop bits <input id="stop-bits" type="number" value="1"></label>
+  </div>
+
+  <button id="connect">Connect</button>
+  <button id="disconnect" disabled>Disconnect</button>
+
+  <div id="status-panel">
+    <div class="field"><span>Status</span><span id="conn-status" class="state-disconnected">Not connected</span></div>
+    <div class="field"><span>Frequency</span><span id="freq-status">--</span></div>
+    <div class="field"><span>Mode</span><span id="mode-status">--</span></div>
+    <div class="field"><span>TX/RX</span><span id="ptt-status" class="state-unknown">?</span></div>
+    <label style="margin:0;"><input id="auto-poll" type="checkbox" checked> Auto-poll (1s)</label>
+  </div>
+
+  <div>
+    <button id="get-freq" disabled>Get Freq</button>
+    <button id="get-mode" disabled>Get Mode</button>
+    <button id="get-ptt" disabled>Get PTT</button>
+    <button id="tx-on" disabled>TX On</button>
+    <button id="tx-off" disabled>TX Off</button>
+  </div>
+  <div class="row">
+    <input id="set-freq-value" type="number" placeholder="Hz, e.g. 14074000">
+    <button id="set-freq" disabled>Set Freq</button>
+    <input id="set-mode-value" type="text" placeholder="USB, LSB, CW, ...">
+    <button id="set-mode" disabled>Set Mode</button>
+  </div>
+</div>
+
+<div id="log"></div>
+
+<script src="../dist/hamlib-serial-bridge.js"></script>
+<script type="module">
+import createHamlibModule from '../dist/hamlib.js';
+
+const logEl = document.getElementById('log');
+function log(...args) {
+    logEl.textContent += args.join(' ') + '\n';
+    logEl.scrollTop = logEl.scrollHeight;
+    console.log(...args);
+}
+
+if (!navigator.serial) {
+    document.getElementById('unsupported').style.display = 'block';
+    document.getElementById('ui').style.display = 'none';
+}
+
+log('Loading hamlib.wasm ...');
+const bridge = new HamlibSerialBridge();
+const Module = await createHamlibModule({ hamlibSerial: bridge });
+log('Loaded.');
+
+const listRigs = Module.cwrap('hamlib_list_rigs', 'string', []);
+const rigs = JSON.parse(listRigs());
+log(`${rigs.length} serial-capable rigs available.`);
+
+// Grouped into <optgroup> per manufacturer - with 270+ rigs a flat list is
+// unusable, and this is meant to show off "every available radio", not just
+// technically include them all in the DOM.
+const select = document.getElementById('rig-select');
+const byMfg = new Map();
+for (const rig of rigs) {
+    if (!byMfg.has(rig.mfg)) byMfg.set(rig.mfg, []);
+    byMfg.get(rig.mfg).push(rig);
+}
+const mfgs = Array.from(byMfg.keys()).sort((a, b) => a.localeCompare(b));
+for (const mfg of mfgs) {
+    const optgroup = document.createElement('optgroup');
+    optgroup.label = mfg;
+    const rigsForMfg = byMfg.get(mfg).sort((a, b) => a.name.localeCompare(b.name));
+    for (const rig of rigsForMfg) {
+        const opt = document.createElement('option');
+        opt.value = rig.model;
+        opt.textContent = rig.name;
+        opt.dataset.baud = rig.baudMax;
+        opt.dataset.dataBits = rig.dataBits;
+        opt.dataset.stopBits = rig.stopBits;
+        opt.dataset.parity = rig.parity;
+        opt.dataset.handshake = rig.handshake;
+        optgroup.appendChild(opt);
+    }
+    select.appendChild(optgroup);
+}
+
+function fillPortFields() {
+    const opt = select.selectedOptions[0];
+    if (!opt) return;
+    document.getElementById('baud').value = opt.dataset.baud;
+    document.getElementById('data-bits').value = opt.dataset.dataBits;
+    document.getElementById('stop-bits').value = opt.dataset.stopBits;
+}
+select.addEventListener('change', fillPortFields);
+fillPortFields();
+
+// hamlib.wasm is built with plain -sASYNCIFY (see wasm/build.sh), which
+// supports only one in-flight async call into the module at a time - calling
+// a second cwrap({async:true}) function before the first has unwound
+// corrupts Asyncify's call stack and Hamlib's shared cmd/response buffers.
+// This page now both auto-polls (below) and responds to manual button
+// clicks, so - same as ubersdr's radio-sync extension - every call is routed
+// through one queue to guarantee they never overlap.
+let hamlibQueue = Promise.resolve();
+function serialize(fn) {
+    return (...args) => {
+        const result = hamlibQueue.then(() => fn(...args));
+        hamlibQueue = result.then(() => {}, () => {});
+        return result;
+    };
+}
+
+// Any exported function that can transitively reach the Web Serial bridge
+// (i.e. anything that might open/read/write/poll/close a port) must be
+// called with the `async: true` cwrap option and awaited - Asyncify turns
+// the wasm call into a suspend/resume around the JS Promise underneath.
+const hamlibOpen = serialize(Module.cwrap('hamlib_open', 'number',
+    ['number', 'number', 'number', 'number', 'number', 'number'], { async: true }));
+const hamlibClose = serialize(Module.cwrap('hamlib_close', 'number', ['number'], { async: true }));
+const hamlibGetFreq = serialize(Module.cwrap('hamlib_get_freq', 'number', ['number'], { async: true }));
+const hamlibSetFreq = serialize(Module.cwrap('hamlib_set_freq', 'number', ['number', 'number'], { async: true }));
+const hamlibGetMode = serialize(Module.cwrap('hamlib_get_mode', 'string', ['number'], { async: true }));
+const hamlibSetMode = serialize(Module.cwrap('hamlib_set_mode', 'number', ['number', 'string'], { async: true }));
+const hamlibGetPtt = serialize(Module.cwrap('hamlib_get_ptt', 'number', ['number'], { async: true }));
+const hamlibSetPtt = serialize(Module.cwrap('hamlib_set_ptt', 'number', ['number', 'number'], { async: true }));
+
+let handle = 0;
+const controlButtons = ['get-freq', 'get-mode', 'get-ptt', 'set-freq', 'set-mode', 'tx-on', 'tx-off']
+    .map((id) => document.getElementById(id));
+
+const connStatusEl = document.getElementById('conn-status');
+const freqStatusEl = document.getElementById('freq-status');
+const modeStatusEl = document.getElementById('mode-status');
+const pttStatusEl = document.getElementById('ptt-status');
+
+function setConnStatus(state, text) {
+    connStatusEl.className = `state-${state}`;
+    connStatusEl.textContent = text;
+}
+
+function setPttStatus(isTx) {
+    if (isTx === null) {
+        pttStatusEl.className = 'state-unknown';
+        pttStatusEl.textContent = '?';
+        return;
+    }
+    pttStatusEl.className = isTx ? 'state-tx' : 'state-rx';
+    pttStatusEl.textContent = isTx ? 'TX' : 'RX';
+}
+
+document.getElementById('connect').addEventListener('click', async () => {
+    const model = Number(select.value);
+    const baud = Number(document.getElementById('baud').value);
+    const dataBits = Number(document.getElementById('data-bits').value);
+    const stopBits = Number(document.getElementById('stop-bits').value);
+    const opt = select.selectedOptions[0];
+
+    setConnStatus('connecting', 'Connecting...');
+    log(`Opening ${opt.textContent} at ${baud} baud ...`);
+    try {
+        handle = await hamlibOpen(model, baud, dataBits, stopBits,
+            Number(opt.dataset.parity), Number(opt.dataset.handshake));
+    } catch (e) {
+        log('hamlib_open threw:', e.message || e);
+        setConnStatus('disconnected', 'Not connected');
+        return;
+    }
+
+    if (handle <= 0) {
+        log('Failed to open rig (see browser console for Hamlib debug trace).');
+        setConnStatus('disconnected', 'Not connected');
+        return;
+    }
+
+    log('Opened, handle =', handle);
+    setConnStatus('ready', 'Ready');
+    document.getElementById('connect').disabled = true;
+    document.getElementById('disconnect').disabled = false;
+    controlButtons.forEach((b) => { b.disabled = false; });
+});
+
+document.getElementById('disconnect').addEventListener('click', async () => {
+    if (!handle) return;
+    log('Closing ...');
+    await hamlibClose(handle);
+    handle = 0;
+    document.getElementById('connect').disabled = false;
+    document.getElementById('disconnect').disabled = true;
+    controlButtons.forEach((b) => { b.disabled = true; });
+    setConnStatus('disconnected', 'Not connected');
+    freqStatusEl.textContent = '--';
+    modeStatusEl.textContent = '--';
+    setPttStatus(null);
+    log('Closed.');
+});
+
+document.getElementById('get-freq').addEventListener('click', async () => {
+    const freq = await hamlibGetFreq(handle);
+    log('freq =', freq, 'Hz');
+    if (freq >= 0) freqStatusEl.textContent = freq;
+});
+document.getElementById('set-freq').addEventListener('click', async () => {
+    const hz = Number(document.getElementById('set-freq-value').value);
+    log('set_freq ->', await hamlibSetFreq(handle, hz));
+});
+document.getElementById('get-mode').addEventListener('click', async () => {
+    const mode = await hamlibGetMode(handle);
+    log('mode =', mode);
+    if (mode) modeStatusEl.textContent = mode;
+});
+document.getElementById('set-mode').addEventListener('click', async () => {
+    const mode = document.getElementById('set-mode-value').value;
+    log('set_mode ->', await hamlibSetMode(handle, mode));
+});
+document.getElementById('get-ptt').addEventListener('click', async () => {
+    const ptt = await hamlibGetPtt(handle);
+    log('ptt =', ptt);
+    if (ptt >= 0) setPttStatus(ptt !== 0);
+});
+document.getElementById('tx-on').addEventListener('click', async () => {
+    log('set_ptt(TX) ->', await hamlibSetPtt(handle, 1));
+});
+document.getElementById('tx-off').addEventListener('click', async () => {
+    log('set_ptt(RX) ->', await hamlibSetPtt(handle, 0));
+});
+
+// Auto-poll freq/mode/PTT into the status panel while connected. Guarded by
+// pollBusy so a round trip that runs long skips a tick instead of piling up
+// a backlog behind the serialize() queue above.
+let pollBusy = false;
+setInterval(async () => {
+    if (!handle || pollBusy || !document.getElementById('auto-poll').checked) return;
+    pollBusy = true;
+    try {
+        const freq = await hamlibGetFreq(handle);
+        if (freq >= 0) freqStatusEl.textContent = freq;
+
+        const mode = await hamlibGetMode(handle);
+        if (mode) modeStatusEl.textContent = mode;
+
+        const ptt = await hamlibGetPtt(handle);
+        if (ptt >= 0) setPttStatus(ptt !== 0);
+    } catch (e) {
+        log('poll error:', e.message || e);
+    } finally {
+        pollBusy = false;
+    }
+}, 1000);
+</script>
+</body>
+</html>
