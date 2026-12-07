@@ -68,7 +68,7 @@ cd "$BUILD"
 # native CLI tools (rigctl, rigctld, ...) that link libhamlib.a into their
 # own executables and don't have the wasm_serial_* symbols our port shim
 # needs; we only want libhamlib.a itself to feed into the emcc link below.
-emmake make -C src -j"$(nproc)"
+emmake make -C src -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
 
 # ASYNCIFY_STACK_SIZE: the default (4KB) is too small for Hamlib's real call
 # depth (rig_open -> icom_rig_open -> icom_transaction -> icom_one_transaction

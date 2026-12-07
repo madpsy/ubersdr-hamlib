@@ -6,6 +6,7 @@
  */
 #define IN_HAMLIB /* for RIGPORT() - see configure.ac's AM_CPPFLAGS */
 #include <hamlib/rig.h>
+#include <hamlib/port.h> /* struct hamlib_port moved out of rig.h upstream */
 #include <emscripten.h>
 #include <stdio.h>
 #include <string.h>
