@@ -61,6 +61,10 @@
 #include "hamlib/rig.h"
 #include "hamlib/port.h"
 
+#ifdef __EMSCRIPTEN__
+#  include "../wasm/hamlib_wasm_port.h"
+#endif
+
 //! @cond Doxygen_Suppress
 #if defined(WIN32) && !defined(HAVE_TERMIOS_H)
 #  include "win32termios.h"
@@ -214,6 +218,29 @@ static int check_com_port_in_use(const char *port)
  */
 int HAMLIB_API serial_open(hamlib_port_t *rp)
 {
+#ifdef __EMSCRIPTEN__
+    int fd;
+
+    if (!rp)
+    {
+        return (-RIG_EINVAL);
+    }
+
+    fd = wasm_serial_open(rp->pathname,
+                           rp->parm.serial.rate,
+                           rp->parm.serial.data_bits,
+                           rp->parm.serial.stop_bits,
+                           rp->parm.serial.parity,
+                           rp->parm.serial.handshake);
+
+    if (fd < 0)
+    {
+        return (-RIG_EIO);
+    }
+
+    rp->fd = fd;
+    return (RIG_OK);
+#else
 
     int fd;               /* File descriptor for the port */
     int err;
@@ -373,6 +400,7 @@ int HAMLIB_API serial_open(hamlib_port_t *rp)
     serial_flush(rp); // ensure nothing is there when we open
 
     return (RIG_OK);
+#endif /* __EMSCRIPTEN__ */
 }
 
 
@@ -383,6 +411,12 @@ int HAMLIB_API serial_open(hamlib_port_t *rp)
  */
 int HAMLIB_API serial_setup(hamlib_port_t *rp)
 {
+#ifdef __EMSCRIPTEN__
+    /* wasm_serial_open() already configured baud/data/stop/parity/handshake
+     * when the port was opened via navigator.serial's open(), so there is
+     * nothing left to set up here. */
+    return (RIG_OK);
+#else
     int fd;
     /* There's a lib replacement for termios under Mingw */
 #if defined(HAVE_TERMIOS_H)
@@ -820,6 +854,7 @@ int HAMLIB_API serial_setup(hamlib_port_t *rp)
     term_options_backup_head = term_backup;
 
     return (RIG_OK);
+#endif /* __EMSCRIPTEN__ */
 }
 
 
@@ -923,7 +958,11 @@ int HAMLIB_API serial_flush(hamlib_port_t *p)
 
 //    rig_debug(RIG_DEBUG_VERBOSE, "tcflush%s\n", "");
     // we also do this flush https://github.com/Hamlib/Hamlib/issues/1241
+#ifndef __EMSCRIPTEN__
     tcflush(p->fd, TCIFLUSH);
+#else
+    wasm_serial_flush(p->fd);
+#endif
 
     return RIG_OK;
 }
@@ -939,6 +978,17 @@ int ser_open(hamlib_port_t *p)
     int ret;
 
     rig_debug(RIG_DEBUG_VERBOSE, "%s called port=%s\n", __func__, p->pathname);
+
+#ifdef __EMSCRIPTEN__
+    ret = wasm_serial_open(p->pathname,
+                            p->parm.serial.rate,
+                            p->parm.serial.data_bits,
+                            p->parm.serial.stop_bits,
+                            p->parm.serial.parity,
+                            p->parm.serial.handshake);
+    p->fd = ret;
+    return (ret);
+#else
 
     if (!strncmp(p->pathname, "uh-rig", 6))
     {
@@ -995,6 +1045,7 @@ int ser_open(hamlib_port_t *p)
     }
 #endif
     return (ret);
+#endif /* __EMSCRIPTEN__ */
 }
 
 
@@ -1005,6 +1056,11 @@ int ser_open(hamlib_port_t *p)
  */
 int ser_close(hamlib_port_t *p)
 {
+#ifdef __EMSCRIPTEN__
+    int rc = wasm_serial_close(p->fd);
+    p->fd = -1;
+    return (rc);
+#else
     int rc;
     term_options_backup_t *term_backup, *term_backup_prev;
 
@@ -1108,6 +1164,7 @@ int ser_close(hamlib_port_t *p)
     }
     p->fd = -1;
     return (rc);
+#endif /* __EMSCRIPTEN__ */
 }
 
 
@@ -1119,6 +1176,9 @@ int ser_close(hamlib_port_t *p)
  */
 int HAMLIB_API ser_set_rts(hamlib_port_t *p, int state)
 {
+#ifdef __EMSCRIPTEN__
+    return wasm_serial_set_signals(p->fd, state, -1);
+#else
     unsigned int y = TIOCM_RTS;
     int rc;
 
@@ -1161,6 +1221,7 @@ int HAMLIB_API ser_set_rts(hamlib_port_t *p, int state)
     }
 
     return (RIG_OK);
+#endif /* __EMSCRIPTEN__ */
 }
 
 
@@ -1171,6 +1232,9 @@ int HAMLIB_API ser_set_rts(hamlib_port_t *p, int state)
  */
 int HAMLIB_API ser_get_rts(hamlib_port_t *p, int *state)
 {
+#ifdef __EMSCRIPTEN__
+    return wasm_serial_get_signals(p->fd, state, NULL, NULL, NULL, NULL);
+#else
     int retcode;
     unsigned int y;
 
@@ -1184,6 +1248,7 @@ int HAMLIB_API ser_get_rts(hamlib_port_t *p, int *state)
     *state = (y & TIOCM_RTS) == TIOCM_RTS;
 
     return (retcode < 0 ? -RIG_EIO : RIG_OK);
+#endif /* __EMSCRIPTEN__ */
 }
 
 
@@ -1195,6 +1260,9 @@ int HAMLIB_API ser_get_rts(hamlib_port_t *p, int *state)
  */
 int HAMLIB_API ser_set_dtr(hamlib_port_t *p, int state)
 {
+#ifdef __EMSCRIPTEN__
+    return wasm_serial_set_signals(p->fd, -1, state);
+#else
     unsigned int y = TIOCM_DTR;
     int rc;
 
@@ -1244,6 +1312,7 @@ int HAMLIB_API ser_set_dtr(hamlib_port_t *p, int state)
     }
 
     return (RIG_OK);
+#endif /* __EMSCRIPTEN__ */
 }
 
 
@@ -1254,6 +1323,9 @@ int HAMLIB_API ser_set_dtr(hamlib_port_t *p, int state)
  */
 int HAMLIB_API ser_get_dtr(hamlib_port_t *p, int *state)
 {
+#ifdef __EMSCRIPTEN__
+    return wasm_serial_get_signals(p->fd, NULL, state, NULL, NULL, NULL);
+#else
     int retcode;
     unsigned int y;
 
@@ -1273,6 +1345,7 @@ int HAMLIB_API ser_get_dtr(hamlib_port_t *p, int *state)
     *state = (y & TIOCM_DTR) == TIOCM_DTR;
 
     return (retcode < 0 ? -RIG_EIO : RIG_OK);
+#endif /* __EMSCRIPTEN__ */
 }
 
 
@@ -1284,6 +1357,10 @@ int HAMLIB_API ser_get_dtr(hamlib_port_t *p, int *state)
  */
 int HAMLIB_API ser_set_brk(const hamlib_port_t *p, int state)
 {
+#ifdef __EMSCRIPTEN__
+    /* Web Serial has no break-signal API. */
+    return (-RIG_ENIMPL);
+#else
     // ignore this for microHam ports
     if (p->fd == uh_ptt_fd || p->fd == uh_radio_fd)
     {
@@ -1296,6 +1373,7 @@ int HAMLIB_API ser_set_brk(const hamlib_port_t *p, int state)
 #else
     return (-RIG_ENIMPL);
 #endif
+#endif /* __EMSCRIPTEN__ */
 }
 
 
@@ -1306,6 +1384,9 @@ int HAMLIB_API ser_set_brk(const hamlib_port_t *p, int state)
  */
 int HAMLIB_API ser_get_car(hamlib_port_t *p, int *state)
 {
+#ifdef __EMSCRIPTEN__
+    return wasm_serial_get_signals(p->fd, NULL, NULL, NULL, NULL, state);
+#else
     int retcode;
     unsigned int y;
 
@@ -1319,6 +1400,7 @@ int HAMLIB_API ser_get_car(hamlib_port_t *p, int *state)
     *state = (y & TIOCM_CAR) == TIOCM_CAR;
 
     return (retcode < 0 ? -RIG_EIO : RIG_OK);
+#endif /* __EMSCRIPTEN__ */
 }
 
 
@@ -1329,6 +1411,9 @@ int HAMLIB_API ser_get_car(hamlib_port_t *p, int *state)
  */
 int HAMLIB_API ser_get_cts(hamlib_port_t *p, int *state)
 {
+#ifdef __EMSCRIPTEN__
+    return wasm_serial_get_signals(p->fd, NULL, NULL, state, NULL, NULL);
+#else
     int retcode;
     unsigned int y;
 
@@ -1342,6 +1427,7 @@ int HAMLIB_API ser_get_cts(hamlib_port_t *p, int *state)
     *state = (y & TIOCM_CTS) == TIOCM_CTS;
 
     return (retcode < 0 ? -RIG_EIO : RIG_OK);
+#endif /* __EMSCRIPTEN__ */
 }
 
 
@@ -1352,6 +1438,9 @@ int HAMLIB_API ser_get_cts(hamlib_port_t *p, int *state)
  */
 int HAMLIB_API ser_get_dsr(hamlib_port_t *p, int *state)
 {
+#ifdef __EMSCRIPTEN__
+    return wasm_serial_get_signals(p->fd, NULL, NULL, NULL, state, NULL);
+#else
     int retcode;
     unsigned int y;
 
@@ -1365,6 +1454,7 @@ int HAMLIB_API ser_get_dsr(hamlib_port_t *p, int *state)
     *state = (y & TIOCM_DSR) == TIOCM_DSR;
 
     return (retcode < 0 ? -RIG_EIO : RIG_OK);
+#endif /* __EMSCRIPTEN__ */
 }
 
 /** @} */

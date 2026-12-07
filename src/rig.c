@@ -1672,6 +1672,11 @@ int HAMLIB_API rig_open(RIG *rig)
     }
 
     // Some models don't support CW so don't need morse handler
+    // Skipped entirely under wasm: it pthread_create()s a background CW
+    // keyer thread, which a build with no pthread support cannot provide,
+    // and rig_open() below would otherwise treat that failure as fatal.
+#ifndef __EMSCRIPTEN__
+
     if (rig->caps->send_morse)
     {
         status = rig_morse_data_handler_start(rig, start_pthread);
@@ -1686,6 +1691,8 @@ int HAMLIB_API rig_open(RIG *rig)
             RETURNFUNC2(status);
         }
     }
+
+#endif /* __EMSCRIPTEN__ */
 
     if (rs->auto_disable_screensaver)
     {

@@ -1,0 +1,179 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Hamlib WASM + Web Serial test</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2em auto; padding: 0 1em; }
+  label { display: block; margin-top: 0.75em; }
+  select, input, button { font-size: 1em; padding: 0.3em; }
+  button { margin-top: 1em; margin-right: 0.5em; cursor: pointer; }
+  #log { white-space: pre-wrap; font-family: monospace; font-size: 0.85em; background: #111; color: #0f0;
+         padding: 1em; height: 260px; overflow-y: auto; margin-top: 1.5em; border-radius: 4px; }
+  .row { display: flex; gap: 0.5em; align-items: center; }
+  .row input { width: 140px; }
+</style>
+</head>
+<body>
+<h1>Hamlib WASM + Web Serial test</h1>
+<p>Standalone proof harness for the wasm/ build - not part of the ubersdr extension.
+Requires Chrome or Edge (Web Serial API) and a real rig connected over USB-serial/CI-V/CAT.</p>
+
+<div id="unsupported" style="display:none; color:#c00;">
+  <strong>Web Serial API not available.</strong> Use Chrome or Edge, and serve this page over
+  HTTPS or from localhost.
+</div>
+
+<div id="ui">
+  <label>Rig
+    <select id="rig-select"></select>
+  </label>
+
+  <div class="row">
+    <label>Baud <input id="baud" type="number"></label>
+    <label>Data bits <input id="data-bits" type="number" value="8"></label>
+    <label>Stop bits <input id="stop-bits" type="number" value="1"></label>
+  </div>
+
+  <button id="connect">Connect</button>
+  <button id="disconnect" disabled>Disconnect</button>
+
+  <div>
+    <button id="get-freq" disabled>Get Freq</button>
+    <button id="get-mode" disabled>Get Mode</button>
+    <button id="get-ptt" disabled>Get PTT</button>
+  </div>
+  <div class="row">
+    <input id="set-freq-value" type="number" placeholder="Hz, e.g. 14074000">
+    <button id="set-freq" disabled>Set Freq</button>
+    <input id="set-mode-value" type="text" placeholder="USB, LSB, CW, ...">
+    <button id="set-mode" disabled>Set Mode</button>
+  </div>
+</div>
+
+<div id="log"></div>
+
+<script src="../dist/hamlib-serial-bridge.js"></script>
+<script type="module">
+import createHamlibModule from '../dist/hamlib.js';
+
+const logEl = document.getElementById('log');
+function log(...args) {
+    logEl.textContent += args.join(' ') + '\n';
+    logEl.scrollTop = logEl.scrollHeight;
+    console.log(...args);
+}
+
+if (!navigator.serial) {
+    document.getElementById('unsupported').style.display = 'block';
+    document.getElementById('ui').style.display = 'none';
+}
+
+log('Loading hamlib.wasm ...');
+const bridge = new HamlibSerialBridge();
+const Module = await createHamlibModule({ hamlibSerial: bridge });
+log('Loaded.');
+
+const listRigs = Module.cwrap('hamlib_list_rigs', 'string', []);
+const rigs = JSON.parse(listRigs());
+rigs.sort((a, b) => (a.mfg + a.name).localeCompare(b.mfg + b.name));
+log(`${rigs.length} serial-capable rigs available.`);
+
+const select = document.getElementById('rig-select');
+for (const rig of rigs) {
+    const opt = document.createElement('option');
+    opt.value = rig.model;
+    opt.textContent = `${rig.mfg} ${rig.name}`;
+    opt.dataset.baud = rig.baudMax;
+    opt.dataset.dataBits = rig.dataBits;
+    opt.dataset.stopBits = rig.stopBits;
+    opt.dataset.parity = rig.parity;
+    opt.dataset.handshake = rig.handshake;
+    select.appendChild(opt);
+}
+
+function fillPortFields() {
+    const opt = select.selectedOptions[0];
+    if (!opt) return;
+    document.getElementById('baud').value = opt.dataset.baud;
+    document.getElementById('data-bits').value = opt.dataset.dataBits;
+    document.getElementById('stop-bits').value = opt.dataset.stopBits;
+}
+select.addEventListener('change', fillPortFields);
+fillPortFields();
+
+// Any exported function that can transitively reach the Web Serial bridge
+// (i.e. anything that might open/read/write/poll/close a port) must be
+// called with the `async: true` cwrap option and awaited - Asyncify turns
+// the wasm call into a suspend/resume around the JS Promise underneath.
+const hamlibOpen = Module.cwrap('hamlib_open', 'number',
+    ['number', 'number', 'number', 'number', 'number', 'number'], { async: true });
+const hamlibClose = Module.cwrap('hamlib_close', 'number', ['number'], { async: true });
+const hamlibGetFreq = Module.cwrap('hamlib_get_freq', 'number', ['number'], { async: true });
+const hamlibSetFreq = Module.cwrap('hamlib_set_freq', 'number', ['number', 'number'], { async: true });
+const hamlibGetMode = Module.cwrap('hamlib_get_mode', 'string', ['number'], { async: true });
+const hamlibSetMode = Module.cwrap('hamlib_set_mode', 'number', ['number', 'string'], { async: true });
+const hamlibGetPtt = Module.cwrap('hamlib_get_ptt', 'number', ['number'], { async: true });
+
+let handle = 0;
+const controlButtons = ['get-freq', 'get-mode', 'get-ptt', 'set-freq', 'set-mode']
+    .map((id) => document.getElementById(id));
+
+document.getElementById('connect').addEventListener('click', async () => {
+    const model = Number(select.value);
+    const baud = Number(document.getElementById('baud').value);
+    const dataBits = Number(document.getElementById('data-bits').value);
+    const stopBits = Number(document.getElementById('stop-bits').value);
+    const opt = select.selectedOptions[0];
+
+    log(`Opening ${opt.textContent} at ${baud} baud ...`);
+    try {
+        handle = await hamlibOpen(model, baud, dataBits, stopBits,
+            Number(opt.dataset.parity), Number(opt.dataset.handshake));
+    } catch (e) {
+        log('hamlib_open threw:', e.message || e);
+        return;
+    }
+
+    if (handle <= 0) {
+        log('Failed to open rig (see browser console for Hamlib debug trace).');
+        return;
+    }
+
+    log('Opened, handle =', handle);
+    document.getElementById('connect').disabled = true;
+    document.getElementById('disconnect').disabled = false;
+    controlButtons.forEach((b) => { b.disabled = false; });
+});
+
+document.getElementById('disconnect').addEventListener('click', async () => {
+    if (!handle) return;
+    log('Closing ...');
+    await hamlibClose(handle);
+    handle = 0;
+    document.getElementById('connect').disabled = false;
+    document.getElementById('disconnect').disabled = true;
+    controlButtons.forEach((b) => { b.disabled = true; });
+    log('Closed.');
+});
+
+document.getElementById('get-freq').addEventListener('click', async () => {
+    log('freq =', await hamlibGetFreq(handle), 'Hz');
+});
+document.getElementById('set-freq').addEventListener('click', async () => {
+    const hz = Number(document.getElementById('set-freq-value').value);
+    log('set_freq ->', await hamlibSetFreq(handle, hz));
+});
+document.getElementById('get-mode').addEventListener('click', async () => {
+    log('mode =', await hamlibGetMode(handle));
+});
+document.getElementById('set-mode').addEventListener('click', async () => {
+    const mode = document.getElementById('set-mode-value').value;
+    log('set_mode ->', await hamlibSetMode(handle, mode));
+});
+document.getElementById('get-ptt').addEventListener('click', async () => {
+    log('ptt =', await hamlibGetPtt(handle));
+});
+</script>
+</body>
+</html>

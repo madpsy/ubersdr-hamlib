@@ -43,6 +43,10 @@
 
 #include "hamlib/port.h"
 #include "iofunc.h"
+
+#ifdef __EMSCRIPTEN__
+#  include "../wasm/hamlib_wasm_port.h"
+#endif
 #include "misc.h"
 
 #include "serial.h"
@@ -816,6 +820,15 @@ static ssize_t port_read_generic(hamlib_port_t *p, void *buf, size_t count,
 {
     int fd = direct ? p->fd : p->fd_sync_read;
 
+#ifdef __EMSCRIPTEN__
+
+    if (direct && p->type.rig == RIG_PORT_SERIAL)
+    {
+        return wasm_serial_read(fd, buf, count);
+    }
+
+#endif
+
     if (p->type.rig == RIG_PORT_SERIAL && p->parm.serial.data_bits == 7)
     {
         unsigned char *pbuf = buf;
@@ -837,7 +850,21 @@ static ssize_t port_read_generic(hamlib_port_t *p, void *buf, size_t count,
 }
 
 //! @cond Doxygen_Suppress
+#ifdef __EMSCRIPTEN__
+static ssize_t port_write_wasm_or_posix(hamlib_port_t *p, const void *buf,
+                                        size_t count)
+{
+    if (p->type.rig == RIG_PORT_SERIAL)
+    {
+        return wasm_serial_write(p->fd, buf, count);
+    }
+
+    return write(p->fd, buf, count);
+}
+#define port_write(p,b,c) port_write_wasm_or_posix((p),(b),(c))
+#else
 #define port_write(p,b,c) write((p)->fd,(b),(c))
+#endif
 #define port_select(p,n,r,w,e,t,d) select((n),(r),(w),(e),(t))
 //! @endcond
 
@@ -903,6 +930,16 @@ static int port_wait_for_data(hamlib_port_t *p, int direct)
     int fd, errorfd, maxfd;
     struct timeval tv, tv_timeout;
     int result;
+
+#ifdef __EMSCRIPTEN__
+
+    if (direct && p->type.rig == RIG_PORT_SERIAL)
+    {
+        result = wasm_serial_poll(p->fd, p->timeout);
+        return result == 0 ? RIG_OK : (result == -1 ? -RIG_ETIMEOUT : -RIG_EIO);
+    }
+
+#endif
 
     fd = direct ? p->fd : p->fd_sync_read;
     errorfd = direct ? -1 : p->fd_sync_error_read;

@@ -1,4 +1,7 @@
 # .gitignore for Hamlib
+wasm/build/
+wasm/dist/
+wasm/.emsdk/
 $depbase.Tpo
 *.exe
 *.la
